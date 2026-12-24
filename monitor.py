@@ -1,84 +1,97 @@
+#!/usr/bin/env python3
 import json
 import os
 import re
+import time
+from pathlib import Path
+
 import requests
 from playwright.sync_api import sync_playwright
 
 URL = "https://www.fairfaxeggbank.com/donor-search/"
-STATE_FILE = "seen_donors.json"
-PUSHOVER_USER = os.getenv("PUSHOVER_USER")
-PUSHOVER_TOKEN = os.getenv("PUSHOVER_TOKEN")
+STATE_FILE = Path("seen_donors.json")
+PUSHOVER_USER = os.environ["PUSHOVER_USER"]
+PUSHOVER_TOKEN = os.environ["PUSHOVER_TOKEN"]
 
+def load_seen():
+    if STATE_FILE.exists():
+        return set(json.loads(STATE_FILE.read_text()))
+    return set()
 
-def send_pushover(title, message, emergency=True):
-    payload = {
+def save_seen(ids):
+    STATE_FILE.write_text(json.dumps(sorted(ids), indent=2))
+
+def send_pushover(new_ids):
+    message = f"NEW egg donor(s) added!\n\nIDs: {', '.join(sorted(new_ids))}\n\nhttps://www.fairfaxeggbank.com/donor-search/"
+    data = {
         "token": PUSHOVER_TOKEN,
         "user": PUSHOVER_USER,
-        "title": title,
+        "title": "NEW EGG DONOR ALERT",
         "message": message,
-        "url": URL,
-        "url_title": "Open Fairfax Donor Search",
+        "priority": 2,
+        "retry": 30,
+        "expire": 3600,
+        "sound": "siren",
     }
-    if emergency:
-        payload.update({
-            "priority": 2,      # Bypasses iPhone Silent / DND
-            "retry": 60,        # Rings every 60 seconds
-            "expire": 3600,     # Stops after 1 hour if unacknowledged
-            "sound": "siren",
-        })
-    requests.post("https://api.pushover.net/1/messages.json", data=payload, timeout=15)
+    r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
+    r.raise_for_status()
+    print("Pushover critical alert sent:", r.json())
 
-
-def fetch_donor_ids():
+def scrape_donor_ids():
+    ids = set()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        page = browser.new_page(
-            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+        context = browser.new_context(
+            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            viewport={"width": 1280, "height": 900},
         )
+        page = context.new_page()
         page.goto(URL, wait_until="networkidle", timeout=60000)
-        page.wait_for_timeout(4000)  # Allow donor cards to finish rendering
+        time.sleep(8)
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+        time.sleep(3)
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        time.sleep(3)
 
-        html = page.content()
-        text = page.inner_text("body")
+        content = page.content()
+        matches = re.findall(r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]+)", content, re.IGNORECASE)
+        for m in matches:
+            clean = m.strip().upper()
+            if clean and len(clean) >= 4:
+                ids.add(clean)
+
+        elements = page.query_selector_all("text=/Donor ID|#\\d+/i")
+        for el in elements:
+            text = el.inner_text()
+            found = re.findall(r"#?\s*([0-9A-Z\-]+)", text, re.IGNORECASE)
+            for f in found:
+                clean = f.strip().upper()
+                if clean and len(clean) >= 4:
+                    ids.add(clean)
+
         browser.close()
-
-    # Extract donor profile links or 4-5 digit donor IDs (e.g., "Donor 1234" or "/donor/1234")
-    ids = set(re.findall(r"/donor[s]?/([A-Za-z0-9_-]+)", html, re.IGNORECASE))
-    ids.update(re.findall(r"Donor\s*#?\s*(\d{3,6})", text, re.IGNORECASE))
-    return sorted(ids)
-
+    return ids
 
 def main():
-    current_ids = fetch_donor_ids()
-    print(f"Found {len(current_ids)} donor IDs: {current_ids[:10]}")
+    print("Starting donor check...")
+    seen = load_seen()
+    current = scrape_donor_ids()
+    print(f"Found {len(current)} current donor IDs")
+    print("Sample:", list(current)[:10] if current else "none")
 
-    if not current_ids:
-        print("Warning: 0 donor IDs found (page may require login or different selector).")
+    if not current:
+        print("WARNING: zero donors found – page structure may have changed or bot block. Not updating state.")
         return
 
-    if not os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "w") as f:
-            json.dump(current_ids, f, indent=2)
-        print("Baseline saved. Future runs will alert on new donors.")
-        return
-
-    with open(STATE_FILE, "r") as f:
-        seen_ids = set(json.load(f))
-
-    new_ids = [d for d in current_ids if d not in seen_ids]
+    new_ids = current - seen
     if new_ids:
-        id_list = ", ".join(new_ids[:10])
-        send_pushover(
-            "🚨 NEW FAIRFAX EGG DONOR!",
-            f"{len(new_ids)} new donor(s) just appeared: {id_list}",
-            emergency=True,
-        )
-        print(f"ALARM SENT for new donors: {id_list}")
+        print("NEW donors:", new_ids)
+        send_pushover(new_ids)
+    else:
+        print("No new donors.")
 
-    # Save the combined history
-    with open(STATE_FILE, "w") as f:
-        json.dump(current_ids, f, indent=2)
-
+    save_seen(current)
+    print("State updated.")
 
 if __name__ == "__main__":
     main()
