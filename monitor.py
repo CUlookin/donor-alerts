@@ -13,16 +13,23 @@ STATE_FILE = Path("seen_donors.json")
 PUSHOVER_USER = os.environ["PUSHOVER_USER"]
 PUSHOVER_TOKEN = os.environ["PUSHOVER_TOKEN"]
 
+
 def load_seen():
     if STATE_FILE.exists():
         return set(json.loads(STATE_FILE.read_text()))
     return set()
 
+
 def save_seen(ids):
     STATE_FILE.write_text(json.dumps(sorted(ids), indent=2))
 
+
 def send_pushover(new_ids):
-    message = f"NEW egg donor(s) added!\n\nIDs: {', '.join(sorted(new_ids))}\n\nhttps://www.fairfaxeggbank.com/donor-search/"
+    message = (
+        f"NEW egg donor(s) added!\n\n"
+        f"IDs: {', '.join(sorted(new_ids))}\n\n"
+        f"https://www.fairfaxeggbank.com/donor-search/"
+    )
     data = {
         "token": PUSHOVER_TOKEN,
         "user": PUSHOVER_USER,
@@ -37,12 +44,17 @@ def send_pushover(new_ids):
     r.raise_for_status()
     print("Pushover critical alert sent:", r.json())
 
+
 def scrape_donor_ids():
     ids = set()
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
         context = browser.new_context(
-            user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            user_agent=(
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/120.0.0.0 Safari/537.36"
+            ),
             viewport={"width": 1280, "height": 900},
         )
         page = context.new_page()
@@ -52,14 +64,12 @@ def scrape_donor_ids():
         time.sleep(3)
         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
         time.sleep(3)
-
         content = page.content()
         matches = re.findall(r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]+)", content, re.IGNORECASE)
         for m in matches:
             clean = m.strip().upper()
             if clean and len(clean) >= 4:
                 ids.add(clean)
-
         elements = page.query_selector_all("text=/Donor ID|#\\d+/i")
         for el in elements:
             text = el.inner_text()
@@ -68,9 +78,9 @@ def scrape_donor_ids():
                 clean = f.strip().upper()
                 if clean and len(clean) >= 4:
                     ids.add(clean)
-
         browser.close()
     return ids
+
 
 def main():
     print("Starting donor check...")
@@ -83,6 +93,14 @@ def main():
         print("WARNING: zero donors found – page structure may have changed or bot block. Not updating state.")
         return
 
+    # First time the notebook is empty: memorize, do NOT yell
+    if not seen:
+        print("First run (notebook empty). Saving current donors WITHOUT alerting.")
+        save_seen(current)
+        print("State updated. Phone stays quiet this time.")
+        return
+
+    print(f"Already knew: {len(seen)}")
     new_ids = current - seen
     if new_ids:
         print("NEW donors:", new_ids)
@@ -92,6 +110,7 @@ def main():
 
     save_seen(current)
     print("State updated.")
+
 
 if __name__ == "__main__":
     main()
