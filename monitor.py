@@ -31,7 +31,7 @@ def send_pushover(new_ids):
         "priority": 2,
         "retry": 30,
         "expire": 3600,
-        "sound": "siren",
+        "sound": "pushover",
     }
     r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
     r.raise_for_status()
