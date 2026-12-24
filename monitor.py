@@ -13,18 +13,7 @@ STATE_FILE = Path("seen_donors.json")
 PUSHOVER_USER = os.environ["PUSHOVER_USER"]
 PUSHOVER_TOKEN = os.environ["PUSHOVER_TOKEN"]
 
-# Log-only so you can Search logs for these IDs. Alerts are for ANY new real ID.
-WATCH_LIST = [
-    "41244",
-    "41244C",
-    "41244IDC",
-    "51494C",
-    "8693IDC",
-    "80275IDC",
-    "200091IDC",
-]
-
-JUNK_SUBSTRINGS = (
+JUNK = (
     "LIVDAP",
     "POPUP",
     "FILTER",
@@ -44,6 +33,16 @@ JUNK_SUBSTRINGS = (
     "INFO-",
 )
 
+RE_FEATURED = (
+    r"(?:Featured Donor|ID donor|Donor(?: ID)?)"
+    r"\s*(?:100%\s*Match\s*)?[\s:]*"
+    r"([0-9][0-9A-Za-z\-]{3,15})"
+)
+RE_HASH = r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]{4,16})"
+RE_IDC = r"\b([0-9]{4,8}(?:IDC|[A-Z]{0,3})?)\b"
+RE_DASH = r"\b([0-9]{3,5}-[0-9]{2})\b"
+RE_CHUNK = r"[0-9A-Za-z\-]{4,16}"
+
 
 def load_seen():
     if STATE_FILE.exists():
@@ -60,7 +59,7 @@ def save_seen(ids):
 
 def is_junk(s):
     u = s.strip().upper()
-    if any(j in u for j in JUNK_SUBSTRINGS):
+    if any(j in u for j in JUNK):
         return True
     if u in {"DONOR", "ID", "IDC", "YES", "NO", "NOW", "DETAILS"}:
         return True
@@ -68,7 +67,6 @@ def is_junk(s):
 
 
 def looks_like_donor_id(s):
-    """41244, 51494C, 8693IDC, 0221-06, 4AC2BE, 200091IDC"""
     s = s.strip().upper()
     if len(s) < 4 or len(s) > 16:
         return False
@@ -81,16 +79,25 @@ def looks_like_donor_id(s):
     return True
 
 
+def add_id(ids, raw):
+    clean = re.sub(r"[^0-9A-Za-z\-]", "", str(raw)).upper()
+    if looks_like_donor_id(clean):
+        ids.add(clean)
+
+
 def send_pushover(new_ids):
     ids_sorted = sorted(new_ids)
     shown = ids_sorted[:40]
     extra = ""
     if len(ids_sorted) > 40:
-        extra = f"\n(+{len(ids_sorted) - 40} more)"
+        extra = "\n(+" + str(len(ids_sorted) - 40) + " more)"
     message = (
-        f"NEW egg donor(s) on the public list: {len(ids_sorted)}\n\n"
-        f"IDs: {', '.join(shown)}{extra}\n\n"
-        f"https://www.fairfaxeggbank.com/donor-search/"
+        "NEW egg donor(s) on the public list: "
+        + str(len(ids_sorted))
+        + "\n\nIDs: "
+        + ", ".join(shown)
+        + extra
+        + "\n\nhttps://www.fairfaxeggbank.com/donor-search/"
     )
     data = {
         "token": PUSHOVER_TOKEN,
@@ -102,15 +109,13 @@ def send_pushover(new_ids):
         "expire": 3600,
         "sound": "pushover",
     }
-    r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
+    r = requests.post(
+        "https://api.pushover.net/1/messages.json",
+        data=data,
+        timeout=30,
+    )
     r.raise_for_status()
     print("Pushover critical alert sent:", r.json())
-
-
-def add_id(ids, raw):
-    clean = re.sub(r"[^0-9A-Za-z\-]", "", str(raw)).upper()
-    if looks_like_donor_id(clean):
-        ids.add(clean)
 
 
 def scrape_donor_ids():
@@ -137,14 +142,62 @@ def scrape_donor_ids():
 
         content = page.content()
 
-        for m in re.finditer(
-            r"(?:Featured Donor|ID donor|Donor(?: ID)?)\s*(?:100%\s*Match\s*)?[\s:]*([0-9][0-9A-Za-z\-]{3,15})",
-            content,
-            re.IGNORECASE,
-        ):
+        for m in re.finditer(RE_FEATURED, content, re.IGNORECASE):
+            add_id(ids, m.group(1))
+        for m in re.finditer(RE_HASH, content, re.IGNORECASE):
+            add_id(ids, m.group(1))
+        for m in re.finditer(RE_IDC, content, re.IGNORECASE):
+            add_id(ids, m.group(1))
+        for m in re.finditer(RE_DASH, content):
             add_id(ids, m.group(1))
 
-        for m in re.finditer(r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]{4,16})", content, re.IGNORECASE):
-            add_id(ids, m.group(1))
+        try:
+            js = (
+                "() => Array.from(document.querySelectorAll('body *'))"
+                ".filter(el => el.children.length === 0)"
+                ".map(el => (el.innerText || '').trim())"
+                ".filter(t => t && t.length < 40)"
+            )
+            texts = page.evaluate(js)
+            for t in texts or []:
+                add_id(ids, t)
+                for part in re.findall(RE_CHUNK, t):
+                    add_id(ids, part)
+        except Exception as e:
+            print("text scrape warning:", e)
 
-        for m in re.finditer(r"\b([0-9]{4,8}(?:I
+        browser.close()
+    return ids
+
+
+def main():
+    print("Starting donor check...")
+    seen = load_seen()
+    current = scrape_donor_ids()
+    print("Found", len(current), "current donor IDs")
+    print("Sample:", sorted(current)[:25] if current else "none")
+
+    if not current:
+        print("WARNING: zero donors found – not updating state.")
+        return
+
+    if not seen:
+        print("First run (notebook empty). Saving WITHOUT alerting.")
+        save_seen(current)
+        print("State updated. Phone stays quiet this time.")
+        return
+
+    print("Already knew:", len(seen))
+    new_ids = current - seen
+    if new_ids:
+        print("NEW donors (" + str(len(new_ids)) + "):", sorted(new_ids)[:80])
+        send_pushover(new_ids)
+    else:
+        print("No new donors.")
+
+    save_seen(current)
+    print("State updated.")
+
+
+if __name__ == "__main__":
+    main()
