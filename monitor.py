@@ -39,7 +39,6 @@ RE_FEATURED = (
     r"([0-9][0-9A-Za-z\-]{3,15})"
 )
 RE_HASH = r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]{4,16})"
-RE_IDC = r"\b([0-9]{4,8}(?:IDC|[A-Z]{0,3})?)\b"
 RE_DASH = r"\b([0-9]{3,5}-[0-9]{2})\b"
 RE_CHUNK = r"[0-9A-Za-z\-]{4,16}"
 
@@ -67,16 +66,26 @@ def is_junk(s):
 
 
 def looks_like_donor_id(s):
+    """
+    Keep Fairfax card IDs only:
+    41244, 51494C, 8693IDC, 200091IDC, 0124-18, 4AC2BE
+    Drop 2829, 678241, 10000, LIVDAP-...
+    """
     s = s.strip().upper()
-    if len(s) < 4 or len(s) > 16:
-        return False
     if is_junk(s):
         return False
-    if not re.fullmatch(r"[0-9A-Z\-]+", s):
-        return False
-    if not re.search(r"\d", s):
-        return False
-    return True
+    if re.fullmatch(r"[0-9]{3,5}-[0-9]{2}", s):
+        return True
+    if re.fullmatch(r"[0-9]{4,6}IDC", s):
+        return True
+    if re.fullmatch(r"[0-9]{4,6}[A-Z]", s):
+        return True
+    if re.fullmatch(r"[0-9]{5}", s):
+        return True
+    if re.fullmatch(r"[0-9A-Z]{5,8}", s):
+        if re.search(r"[0-9]", s) and re.search(r"[A-Z]", s):
+            return True
+    return False
 
 
 def add_id(ids, raw):
@@ -104,9 +113,7 @@ def send_pushover(new_ids):
         "user": PUSHOVER_USER,
         "title": "NEW EGG DONOR ALERT",
         "message": message,
-        "priority": 2,
-        "retry": 30,
-        "expire": 3600,
+        "priority": 0,
         "sound": "pushover",
     }
     r = requests.post(
@@ -115,7 +122,7 @@ def send_pushover(new_ids):
         timeout=30,
     )
     r.raise_for_status()
-    print("Pushover critical alert sent:", r.json())
+    print("Pushover alert sent:", r.json())
 
 
 def scrape_donor_ids():
@@ -145,8 +152,6 @@ def scrape_donor_ids():
         for m in re.finditer(RE_FEATURED, content, re.IGNORECASE):
             add_id(ids, m.group(1))
         for m in re.finditer(RE_HASH, content, re.IGNORECASE):
-            add_id(ids, m.group(1))
-        for m in re.finditer(RE_IDC, content, re.IGNORECASE):
             add_id(ids, m.group(1))
         for m in re.finditer(RE_DASH, content):
             add_id(ids, m.group(1))
@@ -189,12 +194,20 @@ def main():
 
     print("Already knew:", len(seen))
     new_ids = current - seen
-    if new_ids:
-        print("NEW donors (" + str(len(new_ids)) + "):", sorted(new_ids)[:80])
-        send_pushover(new_ids)
-    else:
+    if not new_ids:
         print("No new donors.")
+        save_seen(current)
+        print("State updated.")
+        return
 
+    print("NEW donors (" + str(len(new_ids)) + "):", sorted(new_ids)[:80])
+    if len(new_ids) > 20:
+        print("Too many new IDs - likely scraper noise. NOT alerting.")
+        save_seen(current)
+        print("State updated without Pushover.")
+        return
+
+    send_pushover(new_ids)
     save_seen(current)
     print("State updated.")
 
