@@ -13,6 +13,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Restore seen-donors notebook
+        uses: actions/cache/restore@v4
+        with:
+          path: seen_donors.json
+          key: seen-donors-${{ github.run_id }}
+          restore-keys: |
+            seen-donors-
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
@@ -28,3 +36,10 @@ jobs:
           PUSHOVER_USER: ${{ secrets.PUSHOVER_USER }}
           PUSHOVER_TOKEN: ${{ secrets.PUSHOVER_TOKEN }}
         run: python monitor.py
+
+      - name: Save seen-donors notebook
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: seen_donors.json
+          key: seen-donors-${{ github.run_id }}
