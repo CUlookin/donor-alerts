@@ -59,28 +59,31 @@ def scrape_donor_ids():
         page.route("**/*", block_trackers)
 
         try:
-            page.goto(URL, wait_until="commit", timeout=45000)
-            time.sleep(12)  # Give the main page 12 seconds to completely load the donor cards
+            # "domcontentloaded" guarantees the body exists before we load content
+            page.goto(URL, wait_until="domcontentloaded", timeout=45000)
+            time.sleep(12)  # Give the page 12 seconds to completely load the donor cards
 
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight / 2)")
+            # Safely scroll only if document.body is fully created
+            page.evaluate("if(document.body) { window.scrollTo(0, document.body.scrollHeight / 2); }")
             time.sleep(2)
-            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            page.evaluate("if(document.body) { window.scrollTo(0, document.body.scrollHeight); }")
             time.sleep(2)
 
             content = page.content()
-            text = page.inner_text("body")
+            text = page.inner_text("body") if page.query_selector("body") else ""
 
             # Pattern 1: Search URLs for any donor ID strings (e.g. /donor/200068 or /donor-profile/200068)
             url_matches = re.findall(r"/donor[a-zA-Z0-9_\-]*\/([a-zA-Z0-9\-]+)", content, re.IGNORECASE)
             for m in url_matches:
                 clean = m.strip().upper()
-                if clean and len(clean) >= 4 and clean.isdigit():
+                if clean and clean.isdigit() and len(clean) >= 4:
                     ids.add(clean)
 
             # Pattern 2: Pull ANY standalone 5 or 6 digit number directly from the page text (like 200068 or 35213)
-            standalone_numbers = re.findall(r"\b(\d{5,6})\b", text)
-            for num in standalone_numbers:
-                ids.add(num)
+            if text:
+                standalone_numbers = re.findall(r"\b(\d{5,6})\b", text)
+                for num in standalone_numbers:
+                    ids.add(num)
 
             # Pattern 3: Legacy selector matches
             matches = re.findall(r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]+)", content, re.IGNORECASE)
