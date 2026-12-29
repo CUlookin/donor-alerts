@@ -105,25 +105,29 @@ def scrape_donor_ids():
     return ids
 
 def main():
-    print("Starting donor check...")
-    seen = load_seen()
-    current = scrape_donor_ids()
-    print(f"Found {len(current)} current valid donor IDs")
-    print("Sample:", sorted(list(current))[:10] if current else "none")
+    print("🚀 Starting 24/7 continuous donor monitor on Railway (90s loop)...")
+    while True:
+        try:
+            seen = load_seen()
+            current = scrape_donor_ids()
+            print(f"[{time.strftime('%X')}] Scanned site: Found {len(current)} valid donor IDs.")
 
-    if not current:
-        print("WARNING: zero donors found – page structure may have changed. Not updating state.")
-        return
+            if current:
+                new_ids = current - seen
+                if new_ids:
+                    print(f"🚨 NEW DONORS FOUND: {new_ids}")
+                    send_pushover(new_ids)
+                else:
+                    print("No new donors.")
+                save_seen(current)
+            else:
+                print("Warning: 0 donors found (possible site lag). Retrying next cycle.")
 
-    new_ids = current - seen
-    if new_ids:
-        print("NEW donors:", new_ids)
-        send_pushover(new_ids)
-    else:
-        print("No new donors.")
+        except Exception as e:
+            print(f"Loop cycle error: {e}")
 
-    save_seen(current)
-    print("State updated.")
+        print("Sleeping 90 seconds until next check...\n")
+        time.sleep(90)
 
 if __name__ == "__main__":
     main()
