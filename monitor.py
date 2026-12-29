@@ -30,7 +30,7 @@ def send_pushover(new_ids):
         "title": "NEW EGG DONOR ALERT",
         "message": message,
         "priority": 1,       # Gentle single alert (no continuous looping)
-        "sound": "incoming", # Gentle chime ding
+        "sound": "intermission", # Gentle chime ding
     }
     r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
     r.raise_for_status()
