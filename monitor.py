@@ -29,12 +29,17 @@ def send_pushover(new_ids):
         "user": PUSHOVER_USER,
         "title": "NEW EGG DONOR ALERT",
         "message": message,
-        "priority": 1,       # High Priority: dings once, no manual acknowledgement needed
-        "sound": "incoming", # Gentle, pleasant chime sound
+        "priority": 1,       # Gentle single alert (no continuous looping)
+        "sound": "incoming", # Gentle chime ding
     }
     r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
     r.raise_for_status()
     print("Pushover gentle alert sent:", r.json())
+
+def is_valid_donor_id(val):
+    # Matches: 200068, 35213C, 5005ID, 24015CID, etc.
+    # Rejects: AST-APPLY-COUPON, LIVDAP-POPUP, INFO-GENPANEL
+    return bool(re.match(r"^\d{4,6}(?:[A-Z]{1,3})?$", val))
 
 def scrape_donor_ids():
     ids = set()
@@ -46,7 +51,7 @@ def scrape_donor_ids():
         )
         page = context.new_page()
 
-        # Block heavy advertising, tracking, and pixel scripts to load 300% faster
+        # Block advertising and tracking pixels to load 300% faster
         def block_trackers(route):
             url = route.request.url.lower()
             resource_type = route.request.resource_type
@@ -58,11 +63,10 @@ def scrape_donor_ids():
         page.route("**/*", block_trackers)
 
         try:
-            # "domcontentloaded" guarantees the body exists before we load content
             page.goto(URL, wait_until="domcontentloaded", timeout=45000)
-            time.sleep(12)  # Give the page 12 seconds to completely load the donor cards
+            time.sleep(12)  # Allow donor cards to finish rendering
 
-            # Safely scroll only if document.body is fully created
+            # Scroll down safely to trigger lazy loading
             page.evaluate("if(document.body) { window.scrollTo(0, document.body.scrollHeight / 2); }")
             time.sleep(2)
             page.evaluate("if(document.body) { window.scrollTo(0, document.body.scrollHeight); }")
@@ -71,24 +75,26 @@ def scrape_donor_ids():
             content = page.content()
             text = page.inner_text("body") if page.query_selector("body") else ""
 
-            # Pattern 1: Search URLs for any donor ID strings (e.g. /donor/200068 or /donor-profile/200068)
+            # Pattern 1: URL profile links (e.g. /donor/35213C or /donor/5005ID)
             url_matches = re.findall(r"/donor[a-zA-Z0-9_\-]*\/([a-zA-Z0-9\-]+)", content, re.IGNORECASE)
             for m in url_matches:
                 clean = m.strip().upper()
-                if clean and len(clean) >= 4 and clean.isdigit():
+                if is_valid_donor_id(clean):
                     ids.add(clean)
 
-            # Pattern 2: Pull ANY standalone 5 or 6 digit number directly from the page text (like 200068 or 35213)
+            # Pattern 2: Standalone numbers and letter combinations in text (e.g. 200068, 54145C)
             if text:
-                standalone_numbers = re.findall(r"\b(\d{5,6})\b", text)
-                for num in standalone_numbers:
-                    ids.add(num)
+                text_matches = re.findall(r"\b(\d{4,6}[A-Z]{0,3})\b", text)
+                for item in text_matches:
+                    clean = item.strip().upper()
+                    if is_valid_donor_id(clean):
+                        ids.add(clean)
 
-            # Pattern 3: Legacy selector matches
-            matches = re.findall(r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]+)", content, re.IGNORECASE)
-            for m in matches:
+            # Pattern 3: Explicit Donor ID # labels
+            card_matches = re.findall(r"(?:Donor ID\s*#|#)\s*([0-9A-Z\-]+)", content, re.IGNORECASE)
+            for m in card_matches:
                 clean = m.strip().upper()
-                if clean and len(clean) >= 4:
+                if is_valid_donor_id(clean):
                     ids.add(clean)
 
         except Exception as e:
@@ -101,11 +107,11 @@ def main():
     print("Starting donor check...")
     seen = load_seen()
     current = scrape_donor_ids()
-    print(f"Found {len(current)} current donor IDs")
-    print("Sample:", list(current)[:10] if current else "none")
+    print(f"Found {len(current)} current valid donor IDs")
+    print("Sample:", sorted(list(current))[:10] if current else "none")
 
     if not current:
-        print("WARNING: zero donors found – page structure may have changed or bot block. Not updating state.")
+        print("WARNING: zero donors found – page structure may have changed. Not updating state.")
         return
 
     new_ids = current - seen
