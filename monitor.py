@@ -30,16 +30,16 @@ def send_pushover(new_ids):
         "title": "NEW EGG DONOR ALERT",
         "message": message,
         "priority": 1,       # Gentle single alert (no continuous looping)
-        "sound": "intermission", # Gentle chime ding
+        "sound": "intermission", # Gentle theater chime sound
     }
     r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
     r.raise_for_status()
     print("Pushover gentle alert sent:", r.json())
 
 def is_valid_donor_id(val):
-    # Matches: 200068, 35213C, 5005ID, 24015CID, etc.
+    # Matches: 200068, 35213C, 5005ID, 24015CID, and hyphenated like 0425-02ID
     # Rejects: AST-APPLY-COUPON, LIVDAP-POPUP, INFO-GENPANEL
-    return bool(re.match(r"^\d{4,6}(?:[A-Z]{1,3})?$", val))
+    return bool(re.match(r"^\d{3,6}(?:\-\d{1,4})?(?:[A-Z]{1,3})?$", val))
 
 def scrape_donor_ids():
     ids = set()
@@ -63,6 +63,7 @@ def scrape_donor_ids():
         page.route("**/*", block_trackers)
 
         try:
+            # "domcontentloaded" guarantees the body exists before we load content
             page.goto(URL, wait_until="domcontentloaded", timeout=45000)
             time.sleep(12)  # Allow donor cards to finish rendering
 
@@ -82,9 +83,9 @@ def scrape_donor_ids():
                 if is_valid_donor_id(clean):
                     ids.add(clean)
 
-            # Pattern 2: Standalone numbers and letter combinations in text (e.g. 200068, 54145C)
+            # Pattern 2: Standalone numbers and letter combinations in text (e.g. 200068, 54145C, 0425-02ID)
             if text:
-                text_matches = re.findall(r"\b(\d{4,6}[A-Z]{0,3})\b", text)
+                text_matches = re.findall(r"\b(\d{3,6}(?:\-\d{1,4})?[A-Z]{0,3})\b", text)
                 for item in text_matches:
                     clean = item.strip().upper()
                     if is_valid_donor_id(clean):
