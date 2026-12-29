@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 
 URL = "https://www.fairfaxeggbank.com/donor-search/"
 STATE_FILE = Path("seen_donors.json")
+
 PUSHOVER_USER = os.environ["PUSHOVER_USER"]
 PUSHOVER_TOKEN = os.environ["PUSHOVER_TOKEN"]
 
@@ -28,14 +29,12 @@ def send_pushover(new_ids):
         "user": PUSHOVER_USER,
         "title": "NEW EGG DONOR ALERT",
         "message": message,
-        "priority": 2,
-        "retry": 30,
-        "expire": 3600,
-        "sound": "siren",
+        "priority": 1,       # High Priority: dings once, no manual acknowledgement needed
+        "sound": "incoming", # Gentle, pleasant chime sound
     }
     r = requests.post("https://api.pushover.net/1/messages.json", data=data, timeout=30)
     r.raise_for_status()
-    print("Pushover critical alert sent:", r.json())
+    print("Pushover gentle alert sent:", r.json())
 
 def scrape_donor_ids():
     ids = set()
@@ -76,7 +75,7 @@ def scrape_donor_ids():
             url_matches = re.findall(r"/donor[a-zA-Z0-9_\-]*\/([a-zA-Z0-9\-]+)", content, re.IGNORECASE)
             for m in url_matches:
                 clean = m.strip().upper()
-                if clean and clean.isdigit() and len(clean) >= 4:
+                if clean and len(clean) >= 4 and clean.isdigit():
                     ids.add(clean)
 
             # Pattern 2: Pull ANY standalone 5 or 6 digit number directly from the page text (like 200068 or 35213)
